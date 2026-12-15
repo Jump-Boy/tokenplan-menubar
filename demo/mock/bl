@@ -1,0 +1,8 @@
+#!/bin/bash
+# 演示用 mock bl：按子命令返回场景预置 JSON（由驱动脚本写入同目录）
+D="$(cd "$(dirname "$0")" && pwd)"
+case "$*" in
+  *"auth status"*)     cat "$D/auth.json" 2>/dev/null ;;
+  *"usage token-plan"*) cat "$D/usage.json" 2>/dev/null ;;
+esac
+exit 0

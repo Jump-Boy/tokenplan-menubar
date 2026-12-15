@@ -1,0 +1,10 @@
+.DS_Store
+*.log
+
+# IDE
+.idea/
+
+# demo 运行时产物（由 run-demo.sh 生成/恢复）
+demo/.tokenplan-env.backup
+demo/mock/auth.json
+demo/mock/usage.json
