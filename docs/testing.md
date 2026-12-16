@@ -29,6 +29,8 @@
 | 间隔变更 | `TOKENPLAN_INTERVAL=5m` 重装 | ✅ 生成 `tokenplan.5m.sh` 并自动清理旧 `10m` 文件，无双图标 |
 | 菜单栏「检查更新」 | 直接执行 updater 脚本 | ✅ 拉取远程、比对版本、通知结果并触发刷新 |
 | 并发重复点击 | 活 pid 占锁后二次调用 | ✅ 第二次跳过并留痕（日志 + 状态行） |
+| 更新通道回退 | Release 资产尚不存在时执行 `--update` / updater | ✅ Release 404 秒回退 main，日志记录命中通道；本地版本新于远程时安全跳过 |
+| 网络挂死兜底 | raw.githubusercontent 间歇不可达期间实测 | ✅ `--connect-timeout 10 --max-time 30 --retry 1` 将单通道最坏耗时限制在 ~60s；陈旧锁（死 pid）接管与活锁跳过均留痕且释放锁 |
 | 反馈通道实测 | 横幅三路由（直发/Finder/System Events）与模态对话框对比 | ✅ 该测试机横幅全抑制、模态可见 → 定稿分层反馈设计 |
 
 ## 3. 解析器一致性矩阵

@@ -33,8 +33,11 @@ fi
 
 set -u
 
-VERSION="1.1.0"
-RAW_URL="${TOKENPLAN_INSTALL_URL:-https://raw.githubusercontent.com/Jump-Boy/tokenplan-menubar/main/install.sh}"
+VERSION="1.2.0"
+REPO="Jump-Boy/tokenplan-menubar"
+UPDATE_LOCK="$HOME/.tokenplan-update.lock"
+RELEASE_URL="https://github.com/${REPO}/releases/latest/download/install.sh"
+MAIN_URL="https://raw.githubusercontent.com/${REPO}/main/install.sh"
 PLUGIN_DIR="${TOKENPLAN_PLUGIN_DIR:-$HOME/SwiftBar}"
 ENV_FILE="$PLUGIN_DIR/.tokenplan-env"
 ALERT_THRESHOLD="${TOKENPLAN_THRESHOLD:-85}"
@@ -64,27 +67,48 @@ ver_gt() { # $1 > $2 ?（语义化三段数字比较，bash 3.2 兼容）
 
 remote_version_of() { sed -n 's/^VERSION="\([0-9][0-9.]*\)".*/\1/p' "$1" | head -1; }
 
+# 获取远程 install.sh：覆盖地址 > Release 稳定通道 > main 开发通道。
+# 成功写入 $1 并设置 UPDATE_CHANNEL；Release 尚无资产时自动回退 main，保证任何时期可用。
+fetch_remote_install() {
+  local dest="$1" u
+  UPDATE_CHANNEL=""
+  for u in "${TOKENPLAN_INSTALL_URL:-}" "$RELEASE_URL" "$MAIN_URL"; do
+    [ -n "$u" ] || continue
+    if curl -fsSL --retry 1 --connect-timeout 10 --max-time 30 "$u" -o "$dest" 2>/dev/null; then
+      case "$u" in
+        "$RELEASE_URL") UPDATE_CHANNEL="release" ;;
+        "$MAIN_URL")    UPDATE_CHANNEL="main" ;;
+        *)              UPDATE_CHANNEL="override" ;;
+      esac
+      return 0
+    fi
+  done
+  return 1
+}
+
 do_update() {
-  step "检查更新（远程: $RAW_URL）"
+  step "检查更新（通道优先级: TOKENPLAN_INSTALL_URL > Release > main）"
   rotate_log
-  # 与菜单栏 updater 共用同一把锁，防止两条入口并发更新
-  local lock="$HOME/.tokenplan-update.lock"
-  if ! mkdir "$lock" 2>/dev/null; then
-    local opid; opid="$(cat "$lock/pid" 2>/dev/null)"
+  # 与菜单栏 updater 共用同一把锁，防止两条入口并发更新。
+  # 注意：锁路径必须是全局变量——EXIT trap 在函数返回后触发，local 变量已消失（set -u 下会 unbound）
+  if ! mkdir "$UPDATE_LOCK" 2>/dev/null; then
+    local opid; opid="$(cat "$UPDATE_LOCK/pid" 2>/dev/null)"
     if [ -n "$opid" ] && kill -0 "$opid" 2>/dev/null; then
       die "已有更新流程进行中（pid $opid），请稍后再试"
     fi
-    rmdir "$lock" 2>/dev/null
-    mkdir "$lock" 2>/dev/null || die "无法获取更新锁"
+    # 陈旧锁接管：锁目录内含 pid 文件必非空，rmdir 永远失败，必须 rm -rf
+    rm -rf "$UPDATE_LOCK"
+    mkdir "$UPDATE_LOCK" 2>/dev/null || die "无法获取更新锁"
   fi
-  printf '%s' "$$" > "$lock/pid" 2>/dev/null
-  trap 'cleanup; rm -rf "$lock"' EXIT
+  printf '%s' "$$" > "$UPDATE_LOCK/pid" 2>/dev/null
+  trap 'cleanup; rm -rf "$UPDATE_LOCK"' EXIT
   local tmp rv
   tmp="$(mktemp)" || die "无法创建临时文件"
-  if ! curl -fsSL --retry 2 --connect-timeout 10 "$RAW_URL" -o "$tmp" 2>/dev/null; then
+  if ! fetch_remote_install "$tmp"; then
     rm -f "$tmp"
-    die "获取远程 install.sh 失败（网络或地址不可达）。可设置 TOKENPLAN_INSTALL_URL 覆盖地址。"
+    die "获取远程 install.sh 失败（Release 稳定通道与 main 开发通道均不可达）。可设置 TOKENPLAN_INSTALL_URL 覆盖地址。"
   fi
+  say "命中通道: $UPDATE_CHANNEL"
   rv="$(remote_version_of "$tmp")"
   if [ -z "$rv" ]; then
     rm -f "$tmp"
@@ -555,7 +579,7 @@ write_wrapper() {
   cat > "$PLUGIN_DIR/$PLUGIN_NAME" <<'PLUGIN_EOF'
 #!/bin/bash
 # <xbar.title>TokenPlan 用量</xbar.title>
-# <xbar.version>v1.1.0</xbar.version>
+# <xbar.version>v1.2.0</xbar.version>
 # <xbar.author>Jump-Boy</xbar.author>
 # <xbar.author.github>Jump-Boy</xbar.author.github>
 # <xbar.abouturl>https://github.com/Jump-Boy/tokenplan-menubar</xbar.abouturl>
@@ -825,7 +849,8 @@ write_updater() {
 #!/bin/bash
 # 由 install.sh 生成：菜单栏一键检查更新
 CUR="__VERSION__"
-RAW="__RAW__"
+RELEASE="__RELEASE__"
+MAIN="__MAIN__"
 LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
 LOCK="$HOME/.tokenplan-update.lock"
 # 结果状态文件：通知可能被系统设置/专注模式抑制，下拉菜单里的状态行是可靠反馈通道
@@ -847,7 +872,8 @@ if ! mkdir "$LOCK" 2>/dev/null; then
     notify "已有「检查更新」在进行中，本次跳过"
     exit 0
   fi
-  rmdir "$LOCK" 2>/dev/null
+  # 陈旧锁接管：锁目录内含 pid 文件必非空，rmdir 永远失败，必须 rm -rf
+  rm -rf "$LOCK"
   mkdir "$LOCK" 2>/dev/null || { log "无法获取锁，跳过"; status "跳过：无法获取更新锁"; notify "更新锁获取失败，本次跳过"; exit 1; }
 fi
 printf '%s' "$$" > "$LOCK/pid" 2>/dev/null
@@ -872,13 +898,22 @@ ver_gt() {
 }
 
 tmp="$(mktemp)" || { log "创建临时文件失败"; status "失败：无法创建临时文件"; notify "更新失败：无法创建临时文件"; exit 1; }
-if ! /usr/bin/curl -fsSL --retry 2 --connect-timeout 10 "$RAW" -o "$tmp" 2>/dev/null; then
+CH=""
+for U in "$RELEASE" "$MAIN"; do
+  if /usr/bin/curl -fsSL --retry 1 --connect-timeout 10 --max-time 30 "$U" -o "$tmp" 2>/dev/null; then
+    case "$U" in *releases/latest*) CH="release" ;; *) CH="main" ;; esac
+    break
+  fi
+  : > "$tmp"
+done
+if [ -z "$CH" ]; then
   rm -f "$tmp"
-  log "获取远程 install.sh 失败"
+  log "Release 与 main 通道均获取失败"
   status "失败：无法获取远程安装脚本（网络？）"
   notify "检查更新失败：无法获取远程安装脚本（网络？）"
   exit 1
 fi
+log "命中通道: $CH"
 RV="$(sed -n 's/^VERSION="\([0-9][0-9.]*\)".*/\1/p' "$tmp" | head -1)"
 if [ -z "$RV" ]; then
   rm -f "$tmp"
@@ -906,7 +941,7 @@ fi
 rm -f "$tmp"
 open -g "swiftbar://refreshallplugins" 2>/dev/null
 UPD_EOF
-  sed -i '' "s|__VERSION__|$VERSION|; s|__RAW__|$RAW_URL|" "$PLUGIN_DIR/.tokenplan-updater.sh"
+  sed -i '' "s|__VERSION__|$VERSION|; s|__RELEASE__|$RELEASE_URL|; s|__MAIN__|$MAIN_URL|" "$PLUGIN_DIR/.tokenplan-updater.sh"
   chmod +x "$PLUGIN_DIR/.tokenplan-updater.sh"
   ok "更新器: $PLUGIN_DIR/.tokenplan-updater.sh (v$VERSION)"
 }

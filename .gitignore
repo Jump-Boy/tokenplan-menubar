@@ -8,3 +8,5 @@
 demo/.tokenplan-env.backup
 demo/mock/auth.json
 demo/mock/usage.json
+
+docs/releasing.md

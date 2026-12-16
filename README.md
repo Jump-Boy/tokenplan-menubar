@@ -52,8 +52,11 @@
 ### 安装（一条命令）
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Jump-Boy/tokenplan-menubar/main/install.sh)
+bash <(curl -fsSL https://github.com/Jump-Boy/tokenplan-menubar/releases/latest/download/install.sh)
 ```
+
+> 该地址指向**最新 Release 的稳定快照**（推荐）。若 Release 资产暂不可用，改用下方克隆方式或 `main` 分支开发通道：
+> `bash <(curl -fsSL https://raw.githubusercontent.com/Jump-Boy/tokenplan-menubar/main/install.sh)`
 
 或克隆后执行：
 
@@ -80,7 +83,7 @@ bash install.sh --uninstall   # 仅移除本插件文件，不动 SwiftBar / bl 
 open -g "swiftbar://refreshallplugins"   # 手动刷新菜单栏
 ```
 
-安装完成后，日常更新入口就在菜单栏下拉的「检查更新」：拉取远程安装脚本 → 比对版本 → 有新版则静默重装（继承你的配置）→ 自动刷新菜单栏，全程一条通知汇报结果。
+安装完成后，日常更新入口就在菜单栏下拉的「检查更新」：拉取远程安装脚本 → 比对版本 → 有新版则静默重装（继承你的配置）→ 模态对话框汇报结果。远程地址按 **Release 稳定通道 → main 开发通道** 顺序自动回退（可用 `TOKENPLAN_INSTALL_URL` 覆盖），发版流程见 [docs/releasing.md](docs/releasing.md)。
 
 更多配置（刷新频率、告警阈值、解析器切换、插件目录）与故障排查见 [docs/troubleshooting.md](docs/troubleshooting.md)。
 

@@ -86,7 +86,7 @@
 
 **告警协议**：解析器在已用 ≥ 阈值时输出一行 `@@ALERT@@<tag>@@<消息>` 指令，wrapper 负责去重（状态文件按"重置时间戳-阈值"打 tag，每计费周期仅弹一次）并调用 `osascript` 弹系统通知。把"决策"与"副作用"分离，使两种解析器保持纯函数式、输出可逐行对比测试。
 
-**更新机制（v1.1.0+）**：安装时额外生成隐藏脚本 `.tokenplan-updater.sh`（内嵌当前版本与远程地址），wrapper 在下拉菜单输出「检查更新」项（SwiftBar `bash=` 指令 + `terminal=false` 后台静默执行）。 updater 流程：原子锁防并发（`~/.tokenplan-update.lock`，锁内 pid 死亡自动接管陈旧锁）→ 拉取远程 `install.sh` → 比对 `VERSION` → 有新版则以 `--yes` 就地重跑（继承现有 env 选择）→ 触发菜单栏刷新。命令行等价入口为 `install.sh --update`（与菜单共用同一把锁）。**继承规则**：重装/更新时从现有 `.tokenplan-env` 与插件文件名继承解析器、阈值、间隔，不被默认值覆盖；`--uninstall` 会删除 env，因此"卸载后重装"回到全新默认——两种语义各自符合直觉。
+**更新机制（v1.1.0+）**：安装时额外生成隐藏脚本 `.tokenplan-updater.sh`（内嵌当前版本与远程地址），wrapper 在下拉菜单输出「检查更新」项（SwiftBar `bash=` 指令 + `terminal=false` 后台静默执行）。 updater 流程：原子锁防并发（`~/.tokenplan-update.lock`，锁内 pid 死亡自动接管陈旧锁）→ 拉取远程 `install.sh` → 比对 `VERSION` → 有新版则以 `--yes` 就地重跑（继承现有 env 选择）→ 触发菜单栏刷新。命令行等价入口为 `install.sh --update`（与菜单共用同一把锁）。**获取通道**按「`TOKENPLAN_INSTALL_URL` 覆盖 > Release 稳定通道（`releases/latest/download/install.sh`）> main 开发通道」顺序回退：Release 是不可变快照，避免 main 的移动靶特性把坏推送直接打给所有已装用户；尚无 Release 或资产不可达时自动回退 main 保证任何时期可用；命中通道写入日志。发版流程见 [releasing.md](releasing.md)。**继承规则**：重装/更新时从现有 `.tokenplan-env` 与插件文件名继承解析器、阈值、间隔，不被默认值覆盖；`--uninstall` 会删除 env，因此"卸载后重装"回到全新默认——两种语义各自符合直觉。
 
 **反馈通道分层**（按可靠性排序，实测结论见 [testing.md](testing.md)）：
 
