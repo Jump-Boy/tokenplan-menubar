@@ -10,6 +10,7 @@
 - ⏰ 几乎零手动，运行期间自动刷新数据（默认 10 分钟，可配置其他刷新频率）；支持手动刷新（点击菜单栏图标）
 - 🪶 默认方案**零额外依赖**：不需要你安装 node、python，不碰你已有环境
 - 🔁 安装脚本完全幂等，可重复执行；支持体检（`--doctor`）与卸载（`--uninstall`）
+- ⬆️ 内置更新：菜单栏下拉「检查更新」或 `bash install.sh --update`，就地升级并**保留你的解析器 / 阈值 / 刷新间隔等既有选择**
 
 > 本项目为社区开源工具，与阿里云 / 百炼官方无关。凭据全部由官方百炼 CLI 管理，本项目不接触、不上传任何密钥。
 
@@ -73,9 +74,12 @@ bash install.sh
 
 ```bash
 bash install.sh --doctor      # 环境体检：组件、登录态、插件实测输出
+bash install.sh --update      # 检查 GitHub 新版并就地更新（保留现有配置选择）
 bash install.sh --uninstall   # 仅移除本插件文件，不动 SwiftBar / bl / node 等
 open -g "swiftbar://refreshallplugins"   # 手动刷新菜单栏
 ```
+
+安装完成后，日常更新入口就在菜单栏下拉的「检查更新」：拉取远程安装脚本 → 比对版本 → 有新版则静默重装（继承你的配置）→ 自动刷新菜单栏，全程一条通知汇报结果。
 
 更多配置（刷新频率、告警阈值、解析器切换、插件目录）与故障排查见 [docs/troubleshooting.md](docs/troubleshooting.md)。
 

@@ -36,13 +36,14 @@
 | 中文 locale 报 unbound variable | v1.0.0 已修复（全角括号变量名）；若仍遇到请确认用的是最新 install.sh |
 | 想换插件目录 | 安装前设置 `TOKENPLAN_PLUGIN_DIR=/your/dir` |
 | 想换告警阈值 | 安装前 `TOKENPLAN_THRESHOLD=70`；或安装后改 `~/SwiftBar/.tokenplan-env` 的 `ALERT_THRESHOLD` |
-| 想换刷新频率 | 重命名插件文件间隔段，如 `tokenplan.5m.sh`（5 分钟） |
-| 想切换解析器 | 改 `~/SwiftBar/.tokenplan-env` 的 `PARSER=jxa|python3`（两版输出一致） |
+| 想换刷新频率 | 安装时 `TOKENPLAN_INTERVAL=5m bash install.sh`（数字 + s/m/h/d）；旧间隔的插件文件会被自动清理，不会残留双图标 |
+| 想更新到新版本 | 菜单栏下拉「检查更新」，或 `bash install.sh --update`；解析器 / 阈值 / 间隔等既有选择自动继承，不会被默认值覆盖 |
+| 想切换解析器 | 改 `~/SwiftBar/.tokenplan-env` 的 `PARSER=jxa|python3`（两版输出一致），或重装时在自定义菜单里选 |
 
 ## 5. 卸载
 
 ```bash
-bash install.sh --uninstall   # 仅删插件四件套 + 清除 SwiftBar 目录注册
+bash install.sh --uninstall   # 仅删插件文件组（wrapper/解析器/更新器/env）+ 清除 SwiftBar 目录注册
 ```
 
 彻底清理（可选，手动）：
@@ -54,7 +55,12 @@ npm uninstall -g bailian-cli                   # npm 版 bl
 rm -rf ~/.bailian                              # 登录态（谨慎）
 ```
 
-## 6. 日志与诊断
+## 6. 通知与反馈
+
+- **收不到系统通知横幅、设置里也找不到 SwiftBar / Script Editor？** 已知 macOS 怪癖：`osascript display notification` 的归属登记异常，部分机器上横幅被静默抑制且设置 UI 无对应开关。本项目因此采用分层反馈：菜单栏颜色（永远可见）→ 下拉「上次检查」状态行（永远可见）→ 更新检查结果用模态对话框（不依赖通知权限，4 秒自动关闭）→ 系统横幅仅作为低额度告警的尽力而为通道
+- **低额度告警想要横幅？** 在通知设置正常的机器上默认即有；被抑制的机器上以菜单栏变红 + 每周期一次的状态为准
+
+## 7. 日志与诊断
 
 | 目标 | 位置 |
 | --- | --- |

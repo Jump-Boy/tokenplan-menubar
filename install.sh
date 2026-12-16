@@ -7,13 +7,16 @@
 # 用法:
 #   bash install.sh              # 交互式安装（回车 = 全部默认）
 #   bash install.sh --yes        # 非交互，全部默认（二进制 bl + JXA + brew/SwiftBar）
+#   bash install.sh --update     # 检查 GitHub 上的新版 install.sh，有新版则就地更新
 #   bash install.sh --doctor     # 环境体检，不安装任何东西
 #   bash install.sh --uninstall  # 移除插件文件（不动 SwiftBar / bl / node 等已装软件）
 #   bash install.sh --help
 #
 # 环境变量:
 #   TOKENPLAN_PLUGIN_DIR   插件目录，默认 ~/SwiftBar
-#   TOKENPLAN_THRESHOLD    低额度告警阈值（已用百分比），默认 85
+#   TOKENPLAN_THRESHOLD    低额度告警阈值（已用百分比），默认 85；重装/更新时继承现有值
+#   TOKENPLAN_INTERVAL     刷新间隔（如 5m/30m/1h），默认 10m；重装/更新时继承现有值
+#   TOKENPLAN_INSTALL_URL  覆盖远程 install.sh 地址（默认指向 GitHub main 分支）
 #   SWIFTBAR_ZIP_URL       手动指定 SwiftBar 下载地址（GitHub API 不可达时用）
 #
 # 设计原则:
@@ -30,18 +33,77 @@ fi
 
 set -u
 
-VERSION="1.0.0"
+VERSION="1.1.0"
+RAW_URL="${TOKENPLAN_INSTALL_URL:-https://raw.githubusercontent.com/Jump-Boy/tokenplan-menubar/main/install.sh}"
 PLUGIN_DIR="${TOKENPLAN_PLUGIN_DIR:-$HOME/SwiftBar}"
+ENV_FILE="$PLUGIN_DIR/.tokenplan-env"
 ALERT_THRESHOLD="${TOKENPLAN_THRESHOLD:-85}"
+PLUGIN_INTERVAL="10m"
+PLUGIN_NAME="tokenplan.10m.sh"
 LOG_FILE="$HOME/Library/Logs/tokenplan-menubar-install.log"
 BAILIAN_INSTALL_URL="https://bailian.aliyun.com/cli/install.sh"
 SWIFTBAR_API_URL="https://api.github.com/repos/swiftbar/SwiftBar/releases/latest"
 SWIFTBAR_PAGE_URL="https://github.com/swiftbar/SwiftBar/releases/latest"
 CONSOLE_URL="https://bailian.console.aliyun.com/"
-PLUGIN_NAME="tokenplan.10m.sh"
 
 ASSUME_YES=0
 MODE="install"
+
+# ---------- 版本比较 ----------
+ver_gt() { # $1 > $2 ?（语义化三段数字比较，bash 3.2 兼容）
+  [ "$1" = "$2" ] && return 1
+  local IFS=.
+  local -a A=($1) B=($2)
+  local i
+  for i in 0 1 2; do
+    [ "${A[$i]:-0}" -gt "${B[$i]:-0}" ] 2>/dev/null && return 0
+    [ "${B[$i]:-0}" -gt "${A[$i]:-0}" ] 2>/dev/null && return 1
+  done
+  return 1
+}
+
+remote_version_of() { sed -n 's/^VERSION="\([0-9][0-9.]*\)".*/\1/p' "$1" | head -1; }
+
+do_update() {
+  step "检查更新（远程: $RAW_URL）"
+  # 与菜单栏 updater 共用同一把锁，防止两条入口并发更新
+  local lock="$HOME/.tokenplan-update.lock"
+  if ! mkdir "$lock" 2>/dev/null; then
+    local opid; opid="$(cat "$lock/pid" 2>/dev/null)"
+    if [ -n "$opid" ] && kill -0 "$opid" 2>/dev/null; then
+      die "已有更新流程进行中（pid $opid），请稍后再试"
+    fi
+    rmdir "$lock" 2>/dev/null
+    mkdir "$lock" 2>/dev/null || die "无法获取更新锁"
+  fi
+  printf '%s' "$$" > "$lock/pid" 2>/dev/null
+  trap 'cleanup; rm -rf "$lock"' EXIT
+  local tmp rv
+  tmp="$(mktemp)" || die "无法创建临时文件"
+  if ! curl -fsSL --retry 2 --connect-timeout 10 "$RAW_URL" -o "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    die "获取远程 install.sh 失败（网络或地址不可达）。可设置 TOKENPLAN_INSTALL_URL 覆盖地址。"
+  fi
+  rv="$(remote_version_of "$tmp")"
+  if [ -z "$rv" ]; then
+    rm -f "$tmp"
+    die "远程文件缺少 VERSION 声明，放弃更新（防误覆盖）。"
+  fi
+  if ver_gt "$rv" "$VERSION"; then
+    ok "发现新版本 v$rv（当前 v$VERSION），开始就地更新…"
+    local extra=""; [ "$ASSUME_YES" -eq 1 ] && extra="--yes"
+    /bin/bash "$tmp" $extra
+    local rc=$?
+    rm -f "$tmp"
+    exit $rc
+  elif [ "$rv" = "$VERSION" ]; then
+    ok "已是最新版本 v$VERSION"
+    rm -f "$tmp"
+  else
+    warn "本地 v$VERSION 新于远程 v$rv（开发中？），跳过更新"
+    rm -f "$tmp"
+  fi
+}
 
 # ---------- 输出与日志 ----------
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -73,6 +135,7 @@ usage() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y)      ASSUME_YES=1 ;;
+    --update)      MODE="update" ;;
     --doctor)      MODE="doctor" ;;
     --uninstall)   MODE="uninstall" ;;
     --help|-h)     usage ;;
@@ -80,6 +143,27 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# ---------- 继承现有选择 ----------
+# 重装/更新时保留用户既有选择（解析器/阈值/间隔），不被默认值覆盖；
+# uninstall 会删除 env，因此"卸载后重装"仍是全新默认，符合直觉
+inherit_existing() {
+  [ -f "$ENV_FILE" ] || return 0
+  grep -q 'tokenplan-demo-env' "$ENV_FILE" 2>/dev/null && return 0
+  local p t f i
+  p="$(sed -n 's/^PARSER=//p' "$ENV_FILE" | tr -d "'")"
+  t="$(sed -n 's/^ALERT_THRESHOLD=//p' "$ENV_FILE" | tr -d "'")"
+  [ -n "$p" ] && INHERIT_PARSER="$p"
+  if [ -n "$t" ] && [ -z "${TOKENPLAN_THRESHOLD:-}" ]; then ALERT_THRESHOLD="$t"; fi
+  if [ -z "${TOKENPLAN_INTERVAL:-}" ]; then
+    for f in "$PLUGIN_DIR"/tokenplan.*.sh; do
+      [ -e "$f" ] || continue
+      i="${f##*/}"; i="${i#tokenplan.}"; i="${i%.sh}"
+      if printf '%s' "$i" | grep -Eq '^[0-9]+[smhd]$'; then INHERIT_INTERVAL="$i"; fi
+      break
+    done
+  fi
+}
 
 # ---------- 环境检测 ----------
 HAS_BREW=0;  BREW_PATH=""
@@ -89,6 +173,7 @@ HAS_SWIFTBAR=0; SWIFTBAR_APP=""
 HAS_PY3=0;   PY3_PATH="/usr/bin/python3"
 HAS_CLT=0
 MACOS_MAJOR=0; ARCH=""
+INHERIT_PARSER=""; INHERIT_INTERVAL=""
 
 detect_os() {
   [ "$(uname -s)" = "Darwin" ] || die "本脚本仅支持 macOS。"
@@ -236,7 +321,7 @@ read_choice() {
 
 choose_options() {
   # 输出三个变量到全局: OPT_CLI(binary|npm) OPT_PARSER(jxa|python3) OPT_SWIFTBAR(brew|github|skip)
-  OPT_CLI="binary"; OPT_PARSER="jxa"
+  OPT_CLI="binary"; OPT_PARSER="${INHERIT_PARSER:-jxa}"
   if [ $HAS_SWIFTBAR -eq 1 ]; then
     OPT_SWIFTBAR="skip"
   elif [ $HAS_BREW -eq 1 ]; then
@@ -266,11 +351,12 @@ choose_options() {
     OPT_CLI="binary"
   fi
 
-  echo "② JSON 解析方式:"
+  echo "② JSON 解析方式（当前: $OPT_PARSER）:"
   echo "   1: osascript -l JavaScript / JXA（默认，macOS 自带、零依赖）"
   if [ $HAS_PY3 -eq 1 ]; then
+    local pdef=1; [ "$OPT_PARSER" = "python3" ] && pdef=2
     echo "   2: 系统 python3（检测到 $PY3_PATH $($PY3_PATH --version 2>&1)）"
-    OPT_PARSER="$([ "$(read_choice 1 '   请选择 [1]: ' 1 2)" = "2" ] && echo python3 || echo jxa)"
+    OPT_PARSER="$([ "$(read_choice $pdef "   请选择 [$pdef]: " 1 2)" = "2" ] && echo python3 || echo jxa)"
   else
     echo "   2: 系统 python3（不可用：未检测到可用的系统 python3/CLT，本脚本不会替你安装）"
     OPT_PARSER="$(read_choice 1 '   请选择 [1]: ' 1)"
@@ -468,7 +554,7 @@ write_wrapper() {
   cat > "$PLUGIN_DIR/$PLUGIN_NAME" <<'PLUGIN_EOF'
 #!/bin/bash
 # <xbar.title>TokenPlan 用量</xbar.title>
-# <xbar.version>v1.0.0</xbar.version>
+# <xbar.version>v1.1.0</xbar.version>
 # <xbar.author>Jump-Boy</xbar.author>
 # <xbar.author.github>Jump-Boy</xbar.author.github>
 # <xbar.abouturl>https://github.com/Jump-Boy/tokenplan-menubar</xbar.abouturl>
@@ -521,6 +607,14 @@ parse | while IFS= read -r line; do
     *) printf '%s\n' "$line" ;;
   esac
 done
+
+# 更新检查状态行：不依赖系统通知权限的可靠反馈通道
+if [ -f "$DIR/.tokenplan-update-status" ]; then
+  printf '上次检查: %s | size=11 color=gray\n' "$(cat "$DIR/.tokenplan-update-status" 2>/dev/null)"
+fi
+
+# terminal=false：SwiftBar 官方参数，bash= 项后台静默执行，不弹 Terminal 窗口
+printf '检查更新 | bash=%s/.tokenplan-updater.sh terminal=false\n' "$DIR"
 PLUGIN_EOF
   chmod +x "$PLUGIN_DIR/$PLUGIN_NAME"
   ok "插件入口: $PLUGIN_DIR/$PLUGIN_NAME"
@@ -709,6 +803,94 @@ PY_EOF
   ok "python3 解析器: $PLUGIN_DIR/.tokenplan-parser.py"
 }
 
+write_updater() {
+  # 菜单栏「检查更新」入口：拉取远程 install.sh 比对版本，新版则 --yes 就地更新。
+  # 隐藏文件 + 独立脚本：SwiftBar 的 bash= 菜单指令直接执行它。
+  cat > "$PLUGIN_DIR/.tokenplan-updater.sh" <<'UPD_EOF'
+#!/bin/bash
+# 由 install.sh 生成：菜单栏一键检查更新
+CUR="__VERSION__"
+RAW="__RAW__"
+LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
+LOCK="$HOME/.tokenplan-update.lock"
+# 结果状态文件：通知可能被系统设置/专注模式抑制，下拉菜单里的状态行是可靠反馈通道
+STATUS="$(cd "$(dirname "$0")" && pwd)/.tokenplan-update-status"
+
+# 反馈通道说明：osascript 的 display notification 在部分机器上归属异常
+# （设置里无对应 App、横幅被静默抑制），而 display dialog 不依赖通知权限。
+# 更新检查是用户主动点击触发的，用模态对话框保证可见（4 秒自动关闭）。
+notify() { /usr/bin/osascript -e "display dialog \"$1\" with title \"TokenPlan Menubar 检查更新\" buttons {\"OK\"} default button 1 giving up after 4" >/dev/null 2>&1; }
+log() { printf '[%s] updater: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null; }
+status() { printf '%s %s\n' "$(date '+%m-%d %H:%M')" "$1" > "$STATUS" 2>/dev/null; }
+
+# 并发锁：mkdir 原子性保证同一时刻只有一个更新流程；锁内 pid 已死则视为陈旧锁接管
+if ! mkdir "$LOCK" 2>/dev/null; then
+  OLD_PID="$(cat "$LOCK/pid" 2>/dev/null)"
+  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+    log "已有更新流程进行中(pid $OLD_PID)，本次跳过"
+    status "跳过：上一次检查更新仍在进行"
+    notify "已有「检查更新」在进行中，本次跳过"
+    exit 0
+  fi
+  rmdir "$LOCK" 2>/dev/null
+  mkdir "$LOCK" 2>/dev/null || { log "无法获取锁，跳过"; status "跳过：无法获取更新锁"; notify "更新锁获取失败，本次跳过"; exit 1; }
+fi
+printf '%s' "$$" > "$LOCK/pid" 2>/dev/null
+trap 'rm -rf "$LOCK"' EXIT
+log "检查开始（当前 v$CUR）"
+
+ver_gt() {
+  [ "$1" = "$2" ] && return 1
+  local IFS=.
+  local -a A=($1) B=($2)
+  local i
+  for i in 0 1 2; do
+    [ "${A[$i]:-0}" -gt "${B[$i]:-0}" ] 2>/dev/null && return 0
+    [ "${B[$i]:-0}" -gt "${A[$i]:-0}" ] 2>/dev/null && return 1
+  done
+  return 1
+}
+
+tmp="$(mktemp)" || { log "创建临时文件失败"; status "失败：无法创建临时文件"; notify "更新失败：无法创建临时文件"; exit 1; }
+if ! /usr/bin/curl -fsSL --retry 2 --connect-timeout 10 "$RAW" -o "$tmp" 2>/dev/null; then
+  rm -f "$tmp"
+  log "获取远程 install.sh 失败"
+  status "失败：无法获取远程安装脚本（网络？）"
+  notify "检查更新失败：无法获取远程安装脚本（网络？）"
+  exit 1
+fi
+RV="$(sed -n 's/^VERSION="\([0-9][0-9.]*\)".*/\1/p' "$tmp" | head -1)"
+if [ -z "$RV" ]; then
+  rm -f "$tmp"
+  log "远程脚本缺少 VERSION"
+  status "失败：远程脚本缺少版本信息"
+  notify "检查更新失败：远程脚本缺少版本信息"
+  exit 1
+fi
+if ver_gt "$RV" "$CUR"; then
+  log "发现新版本 v$RV，开始就地更新"
+  if /bin/bash "$tmp" --yes >>"$LOG" 2>&1; then
+    log "更新成功 v$RV"
+    status "成功：已更新到 v$RV（继承原有配置）"
+    notify "已更新到 v$RV（继承原有配置）"
+  else
+    log "更新到 v$RV 失败"
+    status "失败：更新到 v$RV 出错，详见安装日志"
+    notify "更新到 v$RV 失败，详见安装日志"
+  fi
+else
+  log "已是最新版本（远程 v$RV）"
+  status "正常：已是最新版本 v$CUR（远程 v$RV）"
+  notify "已是最新版本 v$CUR"
+fi
+rm -f "$tmp"
+open -g "swiftbar://refreshallplugins" 2>/dev/null
+UPD_EOF
+  sed -i '' "s|__VERSION__|$VERSION|; s|__RAW__|$RAW_URL|" "$PLUGIN_DIR/.tokenplan-updater.sh"
+  chmod +x "$PLUGIN_DIR/.tokenplan-updater.sh"
+  ok "更新器: $PLUGIN_DIR/.tokenplan-updater.sh (v$VERSION)"
+}
+
 generate_plugin() {
   step "生成菜单栏插件"
   mkdir -p "$PLUGIN_DIR" || die "无法创建插件目录: $PLUGIN_DIR"
@@ -717,10 +899,16 @@ generate_plugin() {
   for legacy in "$PLUGIN_DIR/_parser.js" "$PLUGIN_DIR/_parser.py"; do
     [ -e "$legacy" ] && rm -f "$legacy" && ok "已清理旧版残留: $legacy"
   done
+  # 间隔变更时清理旧文件名插件，避免同一功能出现两个菜单栏项
+  for legacy in "$PLUGIN_DIR"/tokenplan.*.sh; do
+    [ -e "$legacy" ] && [ "$legacy" != "$PLUGIN_DIR/$PLUGIN_NAME" ] \
+      && rm -f "$legacy" && ok "已清理旧间隔插件: $legacy"
+  done
   write_env_file
   write_wrapper
   write_parser_jxa
   write_parser_py
+  write_updater
 }
 
 # ---------- SwiftBar 配置与启动 ----------
@@ -806,7 +994,7 @@ summary() {
   printf '  bl CLI     : %s\n' "$BL_PATH"
   printf '  解析器     : %s\n' "$([ "$OPT_PARSER" = "python3" ] && echo "系统 python3 ($PY3_PATH)" || echo 'osascript JXA（系统自带）')"
   printf '  SwiftBar   : %s\n' "$SWIFTBAR_APP"
-  printf '  刷新频率   : 每 10 分钟（可在插件文件名 tokenplan.10m.sh 中修改）\n'
+  printf '  刷新频率   : 每 %s 自动刷新（安装时可用 TOKENPLAN_INTERVAL 自定义）\n' "$PLUGIN_INTERVAL"
   printf '  告警阈值   : 已用 ≥ %s%% 时弹系统通知（每计费周期一次）\n' "$ALERT_THRESHOLD"
   printf '  安装日志   : %s\n' "$LOG_FILE"
   printf '\n  常用命令:\n'
@@ -859,8 +1047,9 @@ doctor() {
 uninstall() {
   say "卸载 TokenPlan Menubar 插件（不会删除 SwiftBar、bl、node 等已安装软件）"
   local f
-  for f in "$PLUGIN_DIR/$PLUGIN_NAME" \
+  for f in "$PLUGIN_DIR/$PLUGIN_NAME" "$PLUGIN_DIR"/tokenplan.*.sh \
            "$PLUGIN_DIR/.tokenplan-parser.js" "$PLUGIN_DIR/.tokenplan-parser.py" \
+           "$PLUGIN_DIR/.tokenplan-updater.sh" "$PLUGIN_DIR/.tokenplan-update-status" \
            "$PLUGIN_DIR/_parser.js" "$PLUGIN_DIR/_parser.py" \
            "$PLUGIN_DIR/.tokenplan-env" "$PLUGIN_DIR/.tokenplan-alert"; do
     if [ -e "$f" ]; then rm -f "$f" && ok "已删除: $f"; fi
@@ -889,8 +1078,21 @@ main_install() {
   report_env
   detect_jxa || die "osascript JXA 不可用，无法继续（macOS 系统组件异常）。"
 
+  inherit_existing
+  if [ -n "$INHERIT_PARSER" ] || [ -n "$INHERIT_INTERVAL" ]; then
+    say "继承现有配置: 解析器=${INHERIT_PARSER:-默认}  间隔=${INHERIT_INTERVAL:-默认}  阈值=$ALERT_THRESHOLD"
+  fi
+
   choose_options
-  say "选项: CLI=$OPT_CLI  解析器=$OPT_PARSER  SwiftBar=$OPT_SWIFTBAR"
+
+  PLUGIN_INTERVAL="${TOKENPLAN_INTERVAL:-${INHERIT_INTERVAL:-10m}}"
+  if ! printf '%s' "$PLUGIN_INTERVAL" | grep -Eq '^[0-9]+[smhd]$'; then
+    warn "无效间隔 '$PLUGIN_INTERVAL'（应为数字+ s/m/h/d），回退 10m"
+    PLUGIN_INTERVAL="10m"
+  fi
+  PLUGIN_NAME="tokenplan.${PLUGIN_INTERVAL}.sh"
+
+  say "选项: CLI=$OPT_CLI  解析器=$OPT_PARSER  SwiftBar=$OPT_SWIFTBAR  间隔=$PLUGIN_INTERVAL"
 
   install_bl
   install_swiftbar
@@ -903,6 +1105,7 @@ main_install() {
 
 case "$MODE" in
   install)   main_install ;;
+  update)    do_update ;;
   doctor)    doctor ;;
   uninstall) uninstall ;;
 esac

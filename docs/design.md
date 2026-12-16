@@ -86,6 +86,15 @@
 
 **告警协议**：解析器在已用 ≥ 阈值时输出一行 `@@ALERT@@<tag>@@<消息>` 指令，wrapper 负责去重（状态文件按"重置时间戳-阈值"打 tag，每计费周期仅弹一次）并调用 `osascript` 弹系统通知。把"决策"与"副作用"分离，使两种解析器保持纯函数式、输出可逐行对比测试。
 
+**更新机制（v1.1.0+）**：安装时额外生成隐藏脚本 `.tokenplan-updater.sh`（内嵌当前版本与远程地址），wrapper 在下拉菜单输出「检查更新」项（SwiftBar `bash=` 指令 + `terminal=false` 后台静默执行）。 updater 流程：原子锁防并发（`~/.tokenplan-update.lock`，锁内 pid 死亡自动接管陈旧锁）→ 拉取远程 `install.sh` → 比对 `VERSION` → 有新版则以 `--yes` 就地重跑（继承现有 env 选择）→ 触发菜单栏刷新。命令行等价入口为 `install.sh --update`（与菜单共用同一把锁）。**继承规则**：重装/更新时从现有 `.tokenplan-env` 与插件文件名继承解析器、阈值、间隔，不被默认值覆盖；`--uninstall` 会删除 env，因此"卸载后重装"回到全新默认——两种语义各自符合直觉。
+
+**反馈通道分层**（按可靠性排序，实测结论见 [testing.md](testing.md)）：
+
+1. 菜单栏标题颜色 —— 永远可见（红/橙/绿即状态）
+2. 下拉「上次检查: …」状态行 —— 永远可见，更新检查的六种结果均落盘 `.tokenplan-update-status`
+3. 模态对话框（`display dialog`，4 秒自动关闭）—— 更新检查结果的主反馈，**不依赖系统通知权限**
+4. 系统通知横幅 —— 仅低额度告警使用，且为"尽力而为"：部分 macOS 机器上 osascript 通知归属异常（设置中无对应 App 可开启），横幅会被静默抑制
+
 ## 5. 关键实现陷阱（摘要）
 
 完整现象/根因/修复见 [testing.md](testing.md#发现并修复的真实缺陷)。这里只列结论性约束，供二次开发者注意：
@@ -101,7 +110,7 @@
 
 ```
 tokenplan-menubar/
-├── install.sh            # 单文件安装器（bash 3.2 兼容；install/doctor/uninstall 三模式）
+├── install.sh            # 单文件安装器（bash 3.2 兼容；install/update/doctor/uninstall 四模式）
 ├── docs/                 # 设计 / 测试 / 排障 / 截图
 └── demo/                 # mock 百炼 CLI + 场景 JSON + 演示驱动（自动截屏）
 ```
