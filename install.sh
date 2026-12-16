@@ -66,6 +66,7 @@ remote_version_of() { sed -n 's/^VERSION="\([0-9][0-9.]*\)".*/\1/p' "$1" | head 
 
 do_update() {
   step "检查更新（远程: $RAW_URL）"
+  rotate_log
   # 与菜单栏 updater 共用同一把锁，防止两条入口并发更新
   local lock="$HOME/.tokenplan-update.lock"
   if ! mkdir "$lock" 2>/dev/null; then
@@ -568,6 +569,7 @@ write_wrapper() {
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ALERT_STATE="$DIR/.tokenplan-alert"
+LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
 
 BL="bl"
 BL_DIR=""
@@ -615,6 +617,19 @@ fi
 
 # terminal=false：SwiftBar 官方参数，bash= 项后台静默执行，不弹 Terminal 窗口
 printf '检查更新 | bash=%s/.tokenplan-updater.sh terminal=false\n' "$DIR"
+
+# 「查看日志」子菜单：内联最近尾部（不怕文件变长）+ 终端/访达动作项
+printf '查看日志\n'
+if [ -f "$LOG" ]; then
+  tail -15 "$LOG" 2>/dev/null | while IFS= read -r ln; do
+    [ -n "$ln" ] || continue
+    printf -- '--%s | disabled=true size=11 font=Menlo\n' "$(printf '%s' "$ln" | tr '|' '/' | cut -c1-100)"
+  done
+else
+  printf -- '--(日志文件尚不存在) | disabled=true size=11\n'
+fi
+printf -- '--在终端打开完整日志 | bash=%s/.tokenplan-logactions.sh terminal=true param0=less\n' "$DIR"
+printf -- '--在访达中显示日志文件 | bash=%s/.tokenplan-logactions.sh terminal=false param0=reveal\n' "$DIR"
 PLUGIN_EOF
   chmod +x "$PLUGIN_DIR/$PLUGIN_NAME"
   ok "插件入口: $PLUGIN_DIR/$PLUGIN_NAME"
@@ -838,6 +853,11 @@ fi
 printf '%s' "$$" > "$LOCK/pid" 2>/dev/null
 trap 'rm -rf "$LOCK"' EXIT
 log "检查开始（当前 v$CUR）"
+# 日志轮转：超 1MB 截尾保留后 512KB
+SZ="$(stat -f %z "$LOG" 2>/dev/null)"
+if [ -n "$SZ" ] && [ "$SZ" -gt 1048576 ] 2>/dev/null; then
+  tail -c 524288 "$LOG" > "$LOG.rot" 2>/dev/null && mv -f "$LOG.rot" "$LOG"
+fi
 
 ver_gt() {
   [ "$1" = "$2" ] && return 1
@@ -891,6 +911,32 @@ UPD_EOF
   ok "更新器: $PLUGIN_DIR/.tokenplan-updater.sh (v$VERSION)"
 }
 
+write_logactions() {
+  # 「查看日志」子菜单的动作入口：less 翻页看全量 / open -R 在访达定位
+  cat > "$PLUGIN_DIR/.tokenplan-logactions.sh" <<'LOGACT_EOF'
+#!/bin/bash
+# 由 install.sh 生成：日志查看动作（供菜单栏「查看日志」子菜单调用）
+LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
+case "$1" in
+  less)   exec /usr/bin/less +G "$LOG" ;;
+  reveal) /usr/bin/open -R "$LOG" ;;
+  *)      /usr/bin/open -R "$LOG" ;;
+esac
+LOGACT_EOF
+  chmod +x "$PLUGIN_DIR/.tokenplan-logactions.sh"
+  ok "日志动作: $PLUGIN_DIR/.tokenplan-logactions.sh"
+}
+
+rotate_log() {
+  # 日志超过 1MB 时截尾保留后 512KB，防止无限增长
+  [ -f "$LOG_FILE" ] || return 0
+  local sz
+  sz="$(stat -f %z "$LOG_FILE" 2>/dev/null)" || return 0
+  [ -n "$sz" ] && [ "$sz" -gt 1048576 ] || return 0
+  tail -c 524288 "$LOG_FILE" > "$LOG_FILE.rot" 2>/dev/null && mv -f "$LOG_FILE.rot" "$LOG_FILE"
+  log "日志超过 1MB，已截尾保留最后 512KB"
+}
+
 generate_plugin() {
   step "生成菜单栏插件"
   mkdir -p "$PLUGIN_DIR" || die "无法创建插件目录: $PLUGIN_DIR"
@@ -909,6 +955,7 @@ generate_plugin() {
   write_parser_jxa
   write_parser_py
   write_updater
+  write_logactions
 }
 
 # ---------- SwiftBar 配置与启动 ----------
@@ -1050,6 +1097,7 @@ uninstall() {
   for f in "$PLUGIN_DIR/$PLUGIN_NAME" "$PLUGIN_DIR"/tokenplan.*.sh \
            "$PLUGIN_DIR/.tokenplan-parser.js" "$PLUGIN_DIR/.tokenplan-parser.py" \
            "$PLUGIN_DIR/.tokenplan-updater.sh" "$PLUGIN_DIR/.tokenplan-update-status" \
+           "$PLUGIN_DIR/.tokenplan-logactions.sh" \
            "$PLUGIN_DIR/_parser.js" "$PLUGIN_DIR/_parser.py" \
            "$PLUGIN_DIR/.tokenplan-env" "$PLUGIN_DIR/.tokenplan-alert"; do
     if [ -e "$f" ]; then rm -f "$f" && ok "已删除: $f"; fi
@@ -1072,6 +1120,7 @@ main_install() {
   printf '  ╚══════════════════════════════════════════╝\n'
   printf '%s\n' "$C_OFF"
   mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+  rotate_log
   say "安装开始 v${VERSION}（日志: ${LOG_FILE}）"
 
   detect_all

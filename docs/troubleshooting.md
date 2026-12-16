@@ -64,6 +64,7 @@ rm -rf ~/.bailian                              # 登录态（谨慎）
 
 | 目标 | 位置 |
 | --- | --- |
-| 安装/体检日志 | `~/Library/Logs/tokenplan-menubar-install.log` |
+| 菜单内查看 | 下拉「查看日志」子菜单：内联最近 15 条；子项可在 Terminal 打开全量（`less +G` 翻页搜索）或访达定位 |
+| 安装/体检日志 | `~/Library/Logs/tokenplan-menubar-install.log`（超 1MB 自动截尾轮转） |
 | SwiftBar 插件加载诊断 | `~/Library/Application Support/SwiftBar/Diagnostics/latest-system-report.txt`（排查"菜单栏多了/少了图标"的第一现场） |
 | 一键体检 | `bash install.sh --doctor` |
