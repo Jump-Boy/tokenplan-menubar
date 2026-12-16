@@ -468,11 +468,12 @@ write_wrapper() {
   cat > "$PLUGIN_DIR/$PLUGIN_NAME" <<'PLUGIN_EOF'
 #!/bin/bash
 # <xbar.title>TokenPlan 用量</xbar.title>
-# <xbar.version>v2.0</xbar.version>
-# <xbar.author>tokenplan-menubar</xbar.author>
+# <xbar.version>v1.0.0</xbar.version>
+# <xbar.author>Jump-Boy</xbar.author>
+# <xbar.author.github>Jump-Boy</xbar.author.github>
+# <xbar.abouturl>https://github.com/Jump-Boy/tokenplan-menubar</xbar.abouturl>
 # <xbar.desc>在菜单栏显示阿里云百炼 TokenPlan 的额度使用情况</xbar.desc>
 # <xbar.dependencies>bash,osascript,bl(bailian-cli)</xbar.dependencies>
-# <swiftbar.hideAbout>true</swiftbar.hideAbout>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
 # <swiftbar.hideDisablePlugin>true</swiftbar.hideDisablePlugin>
 #
