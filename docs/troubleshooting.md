@@ -29,6 +29,7 @@
 
 | 问题 | 处置 |
 | --- | --- |
+| 菜单栏定时显示 `TP ?` 但终端手动正常 | 代理工具向 GUI 进程注入了 bl 不支持的协议代理（如 socks5），报 `UnsupportedProxyProtocol`；v1.3.0 起插件调用 bl 前清除代理变量。诊断看日志行 `usage_err=` 字段 |
 | GitHub API 不可达（直装 SwiftBar 失败） | 设置 `SWIFTBAR_ZIP_URL=<zip 地址>` 后重跑；或先装 brew 走 brew 路线 |
 | 没有 brew | 自动走 GitHub Releases 直装；两者都失败时脚本会给出官方下载页 |
 | 没有 node / python | **不影响默认路线**（官方二进制 bl + 系统 JXA）；自定义选项里对应项会灰显原因 |
@@ -64,7 +65,8 @@ rm -rf ~/.bailian                              # 登录态（谨慎）
 
 | 目标 | 位置 |
 | --- | --- |
-| 菜单内查看 | 下拉「查看日志」子菜单：内联最近 15 条；子项可在 Terminal 打开全量（`less +G` 翻页搜索）或访达定位 |
-| 安装/体检日志 | `~/Library/Logs/tokenplan-menubar-install.log`（超 1MB 自动截尾轮转） |
+| 菜单内查看 | 下拉「查看日志」子菜单：内联**当日**日志最近 15 条；子项可在 Terminal 打开当日全量（`less +G`）或打开日志目录 |
+| 统一日志目录 | `~/Library/Logs/tokenplan-menubar/`：按天分文件 `tokenplan-menubar-YYYYMMDD.log`；安装 / 更新 / 插件每轮查询合一；查询行含 bl **原始输出全文**（压平单行、密钥字段脱敏、4KB/字段保险丝）与触发来源 `src=swiftbar/manual` |
+| 轮转与归档 | 单文件超 512KB 自动 gzip 归档为 `tokenplan-menubar-YYYYMMDD-HHMMSS.log.gz`，保留最近 14 个；旧版单文件日志首次运行时自动迁移为 `legacy-install-*.log.gz` |
 | SwiftBar 插件加载诊断 | `~/Library/Application Support/SwiftBar/Diagnostics/latest-system-report.txt`（排查"菜单栏多了/少了图标"的第一现场） |
 | 一键体检 | `bash install.sh --doctor` |

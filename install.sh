@@ -33,7 +33,7 @@ fi
 
 set -u
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 REPO="Jump-Boy/tokenplan-menubar"
 UPDATE_LOCK="$HOME/.tokenplan-update.lock"
 RELEASE_URL="https://github.com/${REPO}/releases/latest/download/install.sh"
@@ -43,7 +43,10 @@ ENV_FILE="$PLUGIN_DIR/.tokenplan-env"
 ALERT_THRESHOLD="${TOKENPLAN_THRESHOLD:-85}"
 PLUGIN_INTERVAL="10m"
 PLUGIN_NAME="tokenplan.10m.sh"
-LOG_FILE="$HOME/Library/Logs/tokenplan-menubar-install.log"
+LOG_DIR="$HOME/Library/Logs/tokenplan-menubar"
+LEGACY_LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
+LOG_SRC="install"
+log_file_path() { printf '%s/tokenplan-menubar-%s.log' "$LOG_DIR" "$(date +%Y%m%d)"; }
 BAILIAN_INSTALL_URL="https://bailian.aliyun.com/cli/install.sh"
 SWIFTBAR_API_URL="https://api.github.com/repos/swiftbar/SwiftBar/releases/latest"
 SWIFTBAR_PAGE_URL="https://github.com/swiftbar/SwiftBar/releases/latest"
@@ -88,7 +91,6 @@ fetch_remote_install() {
 
 do_update() {
   step "检查更新（通道优先级: TOKENPLAN_INSTALL_URL > Release > main）"
-  rotate_log
   # 与菜单栏 updater 共用同一把锁，防止两条入口并发更新。
   # 注意：锁路径必须是全局变量——EXIT trap 在函数返回后触发，local 变量已消失（set -u 下会 unbound）
   if ! mkdir "$UPDATE_LOCK" 2>/dev/null; then
@@ -139,13 +141,42 @@ else
 fi
 
 _ts() { date '+%Y-%m-%d %H:%M:%S'; }
-log()  { printf '[%s] %s\n' "$(_ts)" "$*" >> "$LOG_FILE" 2>/dev/null || true; }
+
+# 统一日志：~/Library/Logs/tokenplan-menubar/tokenplan-menubar-YYYYMMDD.log
+# 按天分文件；单文件超 512KB 压缩归档为 .gz 并续写新文件；归档保留最近 14 个
+rotate_logs() {
+  local f sz n g
+  f="$(log_file_path)"
+  sz="$(stat -f %z "$f" 2>/dev/null)" || return 0
+  if [ -n "$sz" ] && [ "$sz" -gt 524288 ]; then
+    gzip -c "$f" > "$LOG_DIR/tokenplan-menubar-$(date +%Y%m%d-%H%M%S).log.gz" 2>/dev/null && : > "$f"
+  fi
+  n=0
+  for g in $(ls -1t "$LOG_DIR"/*.log.gz 2>/dev/null); do
+    n=$((n + 1))
+    [ "$n" -gt 14 ] && rm -f "$g"
+  done
+  return 0
+}
+
+migrate_legacy_log() {
+  [ -f "$LEGACY_LOG" ] || return 0
+  mkdir -p "$LOG_DIR" 2>/dev/null
+  gzip -c "$LEGACY_LOG" > "$LOG_DIR/legacy-install-$(_ts | tr -d ': -').log.gz" 2>/dev/null && rm -f "$LEGACY_LOG"
+}
+
+log() {
+  mkdir -p "$LOG_DIR" 2>/dev/null
+  migrate_legacy_log
+  printf '[%s] [%s] %s\n' "$(_ts)" "$LOG_SRC" "$*" >> "$(log_file_path)" 2>/dev/null
+  rotate_logs
+}
 say()  { printf '%s\n' "$*"; log "$*"; }
 step() { printf '\n%s==>%s %s\n' "$C_CYN$C_BLD" "$C_OFF" "$*"; log "STEP: $*"; }
 ok()   { printf '  %s[OK]%s %s\n' "$C_GRN" "$C_OFF" "$*"; log "OK: $*"; }
 warn() { printf '  %s[!!]%s %s\n' "$C_YEL" "$C_OFF" "$*"; log "WARN: $*"; }
 err()  { printf '  %s[XX]%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; log "ERROR: $*"; }
-die()  { err "$*"; printf '\n安装中止。日志: %s\n' "$LOG_FILE"; exit 1; }
+die()  { err "$*"; printf '\n安装中止。日志目录: %s\n' "$LOG_DIR"; exit 1; }
 
 TMP_WORK=""
 cleanup() { [ -n "$TMP_WORK" ] && [ -d "$TMP_WORK" ] && rm -rf "$TMP_WORK"; }
@@ -427,10 +458,10 @@ find_bl_after_install() {
 install_bl_binary() {
   step "安装百炼 CLI（官方二进制，无需 node）"
   say "  执行官方安装脚本: $BAILIAN_INSTALL_URL"
-  if curl -fsSL "$BAILIAN_INSTALL_URL" | bash >>"$LOG_FILE" 2>&1; then
+  if curl -fsSL "$BAILIAN_INSTALL_URL" | bash >>"$(log_file_path)" 2>&1; then
     ok "官方安装脚本执行完成"
   else
-    err "官方安装脚本失败，详见日志: $LOG_FILE"
+    err "官方安装脚本失败，详见日志: $LOG_DIR"
     return 1
   fi
   if find_bl_after_install; then
@@ -450,10 +481,10 @@ install_bl_npm() {
     warn "npm 全局目录不可写（prefix=${prefix}），不使用 sudo，回退到官方二进制方式。"
     return 1
   fi
-  if PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" install -g bailian-cli >>"$LOG_FILE" 2>&1; then
+  if PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" install -g bailian-cli >>"$(log_file_path)" 2>&1; then
     ok "npm install -g bailian-cli 完成"
   else
-    warn "npm 安装失败（详见 ${LOG_FILE}），回退到官方二进制方式。"
+    warn "npm 安装失败（详见 ${LOG_DIR}），回退到官方二进制方式。"
     return 1
   fi
   find_bl_after_install && { ok "bl 就绪: $BL_PATH"; return 0; }
@@ -478,11 +509,11 @@ install_bl() {
 # ---------- 安装: SwiftBar ----------
 install_swiftbar_brew() {
   step "安装 SwiftBar（Homebrew）"
-  if "$BREW_PATH" install --cask swiftbar >>"$LOG_FILE" 2>&1; then
+  if "$BREW_PATH" install --cask swiftbar >>"$(log_file_path)" 2>&1; then
     detect_swiftbar
     [ $HAS_SWIFTBAR -eq 1 ] && { ok "SwiftBar 已安装: $SWIFTBAR_APP"; return 0; }
   fi
-  warn "brew 安装 SwiftBar 失败（详见 ${LOG_FILE}），降级为 GitHub Releases 直装。"
+  warn "brew 安装 SwiftBar 失败（详见 ${LOG_DIR}），降级为 GitHub Releases 直装。"
   return 1
 }
 
@@ -579,7 +610,7 @@ write_wrapper() {
   cat > "$PLUGIN_DIR/$PLUGIN_NAME" <<'PLUGIN_EOF'
 #!/bin/bash
 # <xbar.title>TokenPlan 用量</xbar.title>
-# <xbar.version>v1.2.0</xbar.version>
+# <xbar.version>v1.3.0</xbar.version>
 # <xbar.author>Jump-Boy</xbar.author>
 # <xbar.author.github>Jump-Boy</xbar.author.github>
 # <xbar.abouturl>https://github.com/Jump-Boy/tokenplan-menubar</xbar.abouturl>
@@ -593,7 +624,15 @@ write_wrapper() {
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ALERT_STATE="$DIR/.tokenplan-alert"
-LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
+
+# 日志写入库（按天 + 容量轮转 + gz 归档）；缺失时降级为静默
+if [ -f "$DIR/.tokenplan-loglib.sh" ]; then
+  . "$DIR/.tokenplan-loglib.sh"
+else
+  log() { :; }
+  log_file_path() { printf '%s/tokenplan-menubar-%s.log' "$HOME/Library/Logs/tokenplan-menubar" "$(date +%Y%m%d)"; }
+fi
+LOG_SRC="plugin"
 
 BL="bl"
 BL_DIR=""
@@ -607,8 +646,14 @@ ALERT_THRESHOLD=85
 export PATH="$BL_DIR:$BL_NODE_DIR:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export NO_COLOR=1
 
+# 部分代理工具会向 GUI 进程环境注入不受 bl 内部 fetcher 支持的协议代理（如 socks5），
+# 导致 UnsupportedProxyProtocol 直接报错（SwiftBar 定时跑挂、终端手跑正常的根因）。
+# 绝大多数场景本地可直连百炼，故调用前清除潜在的代理变量；确需代理的环境请改用直连白名单或反馈 issue。
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+
 AUTH_JSON="$("$BL" auth status --output json --timeout 45 2>/dev/null)"
-USAGE_JSON="$("$BL" usage token-plan --output json --timeout 45 2>/dev/null)"
+USAGE_ERR_TMP="$(mktemp 2>/dev/null)"
+USAGE_JSON="$("$BL" usage token-plan --output json --timeout 45 2>"$USAGE_ERR_TMP")"
 
 parse() {
   if [ "$PARSER" = "python3" ] && [ -x "$PYTHON3" ]; then
@@ -619,7 +664,29 @@ parse() {
 }
 
 # 解析器把告警意图输出为 @@ALERT@@<tag>@@<message> 指令行，由这里统一去重并弹系统通知
-parse | while IFS= read -r line; do
+OUT="$(parse)"
+
+# 脱敏 + 压平单行 + 4KB/字段保险丝：全量落盘便于诊断，同时防止任何版本的 bl
+# 误把 token/密钥写入日志；正常载荷（约 1KB）远小于保险丝上限
+redact() {
+  tr '\n|' '  ' \
+    | sed -E 's/"(access_token|refresh_token|api_key|apiKey|secret|SecurityToken|AccessKeySecret|AccessKeyId)"[[:space:]]*:[[:space:]]*"[^"]*"/"\1":"<redacted>"/g' \
+    | cut -c1-4000
+}
+
+# 每轮查询留痕：状态 + bl 原始输出全文（脱敏压平），无论定时还是手动刷新都记录；
+# 容量由按天 + 512KB gz 轮转 + 14 归档闭环兜底，故不做诊断性截断
+first="${OUT%%
+*}"
+USAGE_ERR_FULL=""
+if [ -n "$USAGE_ERR_TMP" ]; then
+  USAGE_ERR_FULL="$(redact < "$USAGE_ERR_TMP")"
+  rm -f "$USAGE_ERR_TMP"
+fi
+RUN_SRC="manual"; [ -n "${SWIFTBAR:-}" ] && RUN_SRC="swiftbar"
+log "query src=$RUN_SRC state=$first auth=$(printf '%s' "$AUTH_JSON" | redact) usage_bytes=${#USAGE_JSON} usage=$(printf '%s' "$USAGE_JSON" | redact)${USAGE_ERR_FULL:+ usage_err=$USAGE_ERR_FULL}"
+
+printf '%s\n' "$OUT" | while IFS= read -r line; do
   case "$line" in
     "@@ALERT@@"*)
       rest="${line#@@ALERT@@}"
@@ -642,10 +709,11 @@ fi
 # terminal=false：SwiftBar 官方参数，bash= 项后台静默执行，不弹 Terminal 窗口
 printf '检查更新 | bash=%s/.tokenplan-updater.sh terminal=false\n' "$DIR"
 
-# 「查看日志」子菜单：内联最近尾部（不怕文件变长）+ 终端/访达动作项
+# 「查看日志」子菜单：内联当日日志最近尾部（不怕文件变长）+ 终端/日志目录动作项
+LF="$(log_file_path)"
 printf '查看日志\n'
-if [ -f "$LOG" ]; then
-  tail -15 "$LOG" 2>/dev/null | while IFS= read -r ln; do
+if [ -f "$LF" ]; then
+  tail -15 "$LF" 2>/dev/null | while IFS= read -r ln; do
     [ -n "$ln" ] || continue
     printf -- '--%s | disabled=true size=11 font=Menlo\n' "$(printf '%s' "$ln" | tr '|' '/' | cut -c1-100)"
   done
@@ -851,16 +919,23 @@ write_updater() {
 CUR="__VERSION__"
 RELEASE="__RELEASE__"
 MAIN="__MAIN__"
-LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
 LOCK="$HOME/.tokenplan-update.lock"
 # 结果状态文件：通知可能被系统设置/专注模式抑制，下拉菜单里的状态行是可靠反馈通道
 STATUS="$(cd "$(dirname "$0")" && pwd)/.tokenplan-update-status"
+
+# 共享日志库（按天 + 容量轮转 + gz 归档）；缺失时降级为静默
+D="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$D/.tokenplan-loglib.sh" ]; then
+  . "$D/.tokenplan-loglib.sh"
+else
+  log() { :; }
+fi
+LOG_SRC="updater"
 
 # 反馈通道说明：osascript 的 display notification 在部分机器上归属异常
 # （设置里无对应 App、横幅被静默抑制），而 display dialog 不依赖通知权限。
 # 更新检查是用户主动点击触发的，用模态对话框保证可见（4 秒自动关闭）。
 notify() { /usr/bin/osascript -e "display dialog \"$1\" with title \"TokenPlan Menubar 检查更新\" buttons {\"OK\"} default button 1 giving up after 4" >/dev/null 2>&1; }
-log() { printf '[%s] updater: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null; }
 status() { printf '%s %s\n' "$(date '+%m-%d %H:%M')" "$1" > "$STATUS" 2>/dev/null; }
 
 # 并发锁：mkdir 原子性保证同一时刻只有一个更新流程；锁内 pid 已死则视为陈旧锁接管
@@ -879,11 +954,6 @@ fi
 printf '%s' "$$" > "$LOCK/pid" 2>/dev/null
 trap 'rm -rf "$LOCK"' EXIT
 log "检查开始（当前 v$CUR）"
-# 日志轮转：超 1MB 截尾保留后 512KB
-SZ="$(stat -f %z "$LOG" 2>/dev/null)"
-if [ -n "$SZ" ] && [ "$SZ" -gt 1048576 ] 2>/dev/null; then
-  tail -c 524288 "$LOG" > "$LOG.rot" 2>/dev/null && mv -f "$LOG.rot" "$LOG"
-fi
 
 ver_gt() {
   [ "$1" = "$2" ] && return 1
@@ -947,29 +1017,50 @@ UPD_EOF
 }
 
 write_logactions() {
-  # 「查看日志」子菜单的动作入口：less 翻页看全量 / open -R 在访达定位
+  # 「查看日志」子菜单的动作入口：less 翻页看当日全量 / open 打开日志目录
   cat > "$PLUGIN_DIR/.tokenplan-logactions.sh" <<'LOGACT_EOF'
 #!/bin/bash
 # 由 install.sh 生成：日志查看动作（供菜单栏「查看日志」子菜单调用）
-LOG="$HOME/Library/Logs/tokenplan-menubar-install.log"
+LOG_DIR="$HOME/Library/Logs/tokenplan-menubar"
+LOG_FILE="$LOG_DIR/tokenplan-menubar-$(date +%Y%m%d).log"
 case "$1" in
-  less)   exec /usr/bin/less +G "$LOG" ;;
-  reveal) /usr/bin/open -R "$LOG" ;;
-  *)      /usr/bin/open -R "$LOG" ;;
+  less)   exec /usr/bin/less +G "$LOG_FILE" ;;
+  reveal) /usr/bin/open "$LOG_DIR" ;;
+  *)      /usr/bin/open "$LOG_DIR" ;;
 esac
 LOGACT_EOF
   chmod +x "$PLUGIN_DIR/.tokenplan-logactions.sh"
   ok "日志动作: $PLUGIN_DIR/.tokenplan-logactions.sh"
 }
 
-rotate_log() {
-  # 日志超过 1MB 时截尾保留后 512KB，防止无限增长
-  [ -f "$LOG_FILE" ] || return 0
-  local sz
-  sz="$(stat -f %z "$LOG_FILE" 2>/dev/null)" || return 0
-  [ -n "$sz" ] && [ "$sz" -gt 1048576 ] || return 0
-  tail -c 524288 "$LOG_FILE" > "$LOG_FILE.rot" 2>/dev/null && mv -f "$LOG_FILE.rot" "$LOG_FILE"
-  log "日志超过 1MB，已截尾保留最后 512KB"
+write_loglib() {
+  # 插件与 updater 共用的日志写入库：按天文件 + 512KB 压缩轮转 + 保留 14 个归档
+  cat > "$PLUGIN_DIR/.tokenplan-loglib.sh" <<'LOGLIB_EOF'
+# 由 install.sh 生成：统一日志写入（plugin / updater 共用）
+LOG_DIR="$HOME/Library/Logs/tokenplan-menubar"
+LOG_SRC="${LOG_SRC:-plugin}"
+log_file_path() { printf '%s/tokenplan-menubar-%s.log' "$LOG_DIR" "$(date +%Y%m%d)"; }
+rotate_logs() {
+  local f sz n g
+  f="$(log_file_path)"
+  sz="$(stat -f %z "$f" 2>/dev/null)" || return 0
+  if [ -n "$sz" ] && [ "$sz" -gt 524288 ]; then
+    gzip -c "$f" > "$LOG_DIR/tokenplan-menubar-$(date +%Y%m%d-%H%M%S).log.gz" 2>/dev/null && : > "$f"
+  fi
+  n=0
+  for g in $(ls -1t "$LOG_DIR"/*.log.gz 2>/dev/null); do
+    n=$((n + 1))
+    [ "$n" -gt 14 ] && rm -f "$g"
+  done
+  return 0
+}
+log() {
+  mkdir -p "$LOG_DIR" 2>/dev/null
+  printf '[%s] [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$LOG_SRC" "$*" >> "$(log_file_path)" 2>/dev/null
+  rotate_logs
+}
+LOGLIB_EOF
+  ok "日志组件: $PLUGIN_DIR/.tokenplan-loglib.sh"
 }
 
 generate_plugin() {
@@ -991,6 +1082,7 @@ generate_plugin() {
   write_parser_py
   write_updater
   write_logactions
+  write_loglib
 }
 
 # ---------- SwiftBar 配置与启动 ----------
@@ -1063,7 +1155,7 @@ verify_plugin() {
     "TP !"*|"TP ?"*|"TP x"*)
       warn "插件可运行但状态异常（首行: $first）。! = 未登录（执行 bl auth login --oauth）；? / x = 查询失败（下轮自动重试）" ;;
     "TP "*) ok "插件工作正常。菜单栏见: ${first%% |*}" ;;
-    *) warn "插件 stdout 异常（首行: ${first:-空}），请查看上方输出与日志 $LOG_FILE" ;;
+    *) warn "插件 stdout 异常（首行: ${first:-空}），请查看上方输出与日志目录 $LOG_DIR" ;;
   esac
   # verify 是直接执行插件脚本，不经过 SwiftBar；菜单栏显示的是 SwiftBar 缓存的旧输出。
   # 登录态可能在 configure_swiftbar 那次刷新之后才就绪，因此这里再触发一次刷新。
@@ -1078,7 +1170,7 @@ summary() {
   printf '  SwiftBar   : %s\n' "$SWIFTBAR_APP"
   printf '  刷新频率   : 每 %s 自动刷新（安装时可用 TOKENPLAN_INTERVAL 自定义）\n' "$PLUGIN_INTERVAL"
   printf '  告警阈值   : 已用 ≥ %s%% 时弹系统通知（每计费周期一次）\n' "$ALERT_THRESHOLD"
-  printf '  安装日志   : %s\n' "$LOG_FILE"
+  printf '  日志目录   : %s\n' "$LOG_DIR"
   printf '\n  常用命令:\n'
   printf '    体检      : bash %s --doctor\n' "$0"
   printf '    卸载插件  : bash %s --uninstall\n' "$0"
@@ -1122,7 +1214,7 @@ doctor() {
     printf '\n插件实测输出:\n'
     "$PLUGIN_DIR/$PLUGIN_NAME" 2>&1 | sed 's/^/  | /'
   fi
-  printf '\n日志: %s\n\n' "$LOG_FILE"
+  printf '\n日志目录: %s\n\n' "$LOG_DIR"
 }
 
 # ---------- uninstall ----------
@@ -1132,7 +1224,8 @@ uninstall() {
   for f in "$PLUGIN_DIR/$PLUGIN_NAME" "$PLUGIN_DIR"/tokenplan.*.sh \
            "$PLUGIN_DIR/.tokenplan-parser.js" "$PLUGIN_DIR/.tokenplan-parser.py" \
            "$PLUGIN_DIR/.tokenplan-updater.sh" "$PLUGIN_DIR/.tokenplan-update-status" \
-           "$PLUGIN_DIR/.tokenplan-logactions.sh" \
+           "$PLUGIN_DIR/.tokenplan-logactions.sh" "$PLUGIN_DIR/.tokenplan-loglib.sh" \
+           "$PLUGIN_DIR/.tokenplan-last-state" \
            "$PLUGIN_DIR/_parser.js" "$PLUGIN_DIR/_parser.py" \
            "$PLUGIN_DIR/.tokenplan-env" "$PLUGIN_DIR/.tokenplan-alert"; do
     if [ -e "$f" ]; then rm -f "$f" && ok "已删除: $f"; fi
@@ -1154,9 +1247,8 @@ main_install() {
   printf '  ║   阿里云百炼 TokenPlan 额度 · macOS 菜单栏   ║\n'
   printf '  ╚══════════════════════════════════════════╝\n'
   printf '%s\n' "$C_OFF"
-  mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
-  rotate_log
-  say "安装开始 v${VERSION}（日志: ${LOG_FILE}）"
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
+  say "安装开始 v${VERSION}（日志目录: ${LOG_DIR}）"
 
   detect_all
   report_env
